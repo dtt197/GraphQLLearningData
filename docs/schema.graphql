@@ -1,0 +1,63 @@
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+type Query {
+  students(status: String): [Student!]! @cost(weight: "10")
+  student(id: Int!): Student @cost(weight: "10")
+  courses(semester: String): [Course!]! @cost(weight: "10")
+  course(id: Int!): Course @cost(weight: "10")
+  enrollments(studentId: Int, courseId: Int, semester: String, status: String): [Enrollment!]!
+    @cost(weight: "10")
+}
+
+type Mutation {
+  enrollStudent(studentId: Int!, courseId: Int!): Enrollment!
+    @cost(weight: "10")
+  updateStudentStatus(studentId: Int!, status: String!): Student!
+    @cost(weight: "10")
+}
+
+type Course {
+  id: Int!
+  code: String!
+  name: String!
+  credits: Int!
+  semester: String!
+  enrollments(semester: String, status: String): [Enrollment!]!
+    @cost(weight: "10")
+}
+
+type Enrollment {
+  id: Int!
+  studentId: Int!
+  courseId: Int!
+  semester: String!
+  status: String!
+  grade: Float
+  course: Course
+  student: Student
+}
+
+type Student {
+  id: Int!
+  code: String!
+  fullName: String!
+  email: String!
+  status: String!
+  enrollments(semester: String, status: String): [Enrollment!]!
+    @cost(weight: "10")
+}
+
+"The purpose of the `cost` directive is to define a `weight` for GraphQL types, fields, and arguments. Static analysis can use these weights when calculating the overall cost of a query or response."
+directive @cost(
+  "The `weight` argument defines what value to add to the overall cost for every appearance, or possible appearance, of a type, field, argument, etc."
+  weight: String!
+) on
+  | SCALAR
+  | OBJECT
+  | FIELD_DEFINITION
+  | ARGUMENT_DEFINITION
+  | ENUM
+  | INPUT_FIELD_DEFINITION
