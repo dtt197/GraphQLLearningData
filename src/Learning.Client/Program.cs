@@ -94,6 +94,11 @@ while (true)
             case "enroll": await CmdEnrollAsync(parts, http); break;
             case "status": await CmdStatusAsync(parts, http); break;
             case "connect": await CmdConnectAsync(connection, http, watchedStudents, watchedCourses); break;
+            case "gstudent": await GraphqlCommands.StudentAsync(parts, http); break;
+            case "gcourses": await GraphqlCommands.CoursesAsync(parts, http); break;
+            case "gcourse": await GraphqlCommands.CourseAsync(parts, http); break;
+            case "genroll": await GraphqlCommands.EnrollAsync(parts, http); break;
+            case "gstatus": await GraphqlCommands.StatusAsync(parts, http); break;
             default: Console.WriteLine("Lenh khong hop le. Go 'help'."); break;
         }
     }
@@ -123,6 +128,11 @@ static void PrintHelp()
       watch course <id>           Theo doi thong bao cua mot hoc phan
       enroll <maSV> <maHP>        Dang ky hoc phan
       status <maSV> <trangThai>   Doi trang thai sinh vien
+      gstudent <id> [hocKy]       [GraphQL] Sinh vien + dang ky hoc + hoc phan trong 1 truy van
+      gcourses [hocKy]            [GraphQL] Danh sach hoc phan rut gon
+      gcourse <id>                [GraphQL] Hoc phan + sinh vien da dang ky
+      genroll <maSV> <maHP>       [GraphQL] Mutation dang ky hoc phan
+      gstatus <maSV> <trangThai>  [GraphQL] Mutation doi trang thai sinh vien
       connect                     Ket noi lai SignalR
       help | quit
     """);
