@@ -3,6 +3,7 @@ using GraphQL.Api.Clients;
 using GraphQL.Api.Hubs;
 using GraphQL.Api.Models;
 using GraphQL.Api.Services;
+using GraphQL.Api.Schema;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -25,6 +26,30 @@ builder.Services.AddHttpClient<ICourseClient, HttpCourseClient>(client =>
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<IEventNotifier, SignalREventNotifier>();
 builder.Services.AddScoped<LearningDataService>();
+
+// GraphQL: schema sinh tu cac lop trong thu muc Schema (implementation-first)
+builder.Services
+    .AddGraphQLServer()
+    .AddQueryType<Query>()
+    .AddMutationType<Mutation>()
+    .AddTypeExtension<StudentExtensions>()
+    .AddTypeExtension<CourseExtensions>()
+    // Loi tu service noi bo (ServiceException) thanh loi GraphQL co ma loi ro rang
+    .AddErrorFilter(error =>
+    {
+        if (error.Exception is ServiceException ex)
+        {
+            return HotChocolate.ErrorBuilder.FromError(error)
+                .SetMessage(ex.Message)
+                .SetCode(ex.Code)
+                .SetExtension("httpStatus", ex.ToHttpStatus())
+                .Build();
+        }
+
+        return error;
+    })
+    // Gioi han do sau truy van: chong truy van long vo han (Student -> Enrollment -> Course -> ...)
+    .AddMaxExecutionDepthRule(8);
 
 var app = builder.Build();
 
@@ -64,6 +89,9 @@ app.MapGet("/health", () => Results.Ok(new { service = "GraphQL.Api", status = "
 
 // Kenh thoi gian thuc
 app.MapHub<LearningHub>("/hubs/learning");
+
+// Diem cuoi GraphQL duy nhat (mo bang trinh duyet de dung Nitro, cong cu thu truy van)
+app.MapGraphQL("/graphql");
 
 // ---- Endpoint REST tam de kiem thu logic gop du lieu (tuan sau thay bang POST /graphql) ----
 
