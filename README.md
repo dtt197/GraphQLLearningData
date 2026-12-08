@@ -14,6 +14,9 @@ Client -> GraphQL API
 - [x] Student.Service (cổng 5101): dữ liệu sinh viên, SQLite riêng
 - [x] Course.Service (cổng 5102): học phần và đăng ký học, SQLite riêng
 - [x] Dockerfile cho từng service và docker-compose.yml
+- [x] GraphQL.Api (cổng 5100): gateway gọi Student/Course bằng HttpClient, gộp dữ liệu, ánh xạ lỗi
+- [x] SignalR hub `/hubs/learning` trên gateway: đẩy thông báo đăng ký học mới và đổi trạng thái sinh viên theo nhóm `student:{id}`, `course:{id}`
+- [x] Learning.Client (console): gọi gateway, nhận thông báo thời gian thực, tự theo dõi lại và đồng bộ bằng REST sau khi kết nối lại
 - [ ] GraphQL API
 - [ ] Giao tiếp gRPC giữa GraphQL API và hai service
 
@@ -36,6 +39,15 @@ dotnet run --project src/Student.Service --urls http://localhost:5101
 dotnet run --project src/Course.Service --urls http://localhost:5102
 ```
 
+## Chạy client
+
+```
+dotnet run --project src/Learning.Client -- http://localhost:5100
+```
+
+Các lệnh: `students`, `student <id>`, `course <id>`, `watch student <id>`, `watch course <id>`, `enroll <maSV> <maHP>`, `status <maSV> <trangThai>`, `connect`, `help`, `quit`.
+Mở hai client để quan sát thông báo: client 1 `watch student 2`, client 2 `enroll 2 3`.
+
 Chuỗi kết nối được đọc từ cấu hình (`appsettings.json`) và ghi đè bằng biến môi trường
 `ConnectionStrings__StudentDb`, `ConnectionStrings__CourseDb` trong `docker-compose.yml`.
 
@@ -53,6 +65,12 @@ Chuỗi kết nối được đọc từ cấu hình (`appsettings.json`) và gh
 | Course (5102) | GET /api/courses/{id} | Chi tiết học phần |
 | Course (5102) | GET /api/enrollments?studentId=&courseId=&semester=&status= | Danh sách đăng ký học |
 | Course (5102) | POST /api/enrollments | Đăng ký học phần |
+| GraphQL.Api (5100) | GET /api/students/{id}/overview?semester=&status= | Sinh viên + đăng ký học + học phần (gộp 2 service) |
+| GraphQL.Api (5100) | GET /api/courses/{id}/overview?semester=&status= | Học phần + sinh viên đã đăng ký (gộp 2 service) |
+| GraphQL.Api (5100) | POST /api/enrollments | Đăng ký học phần (kiểm tra sinh viên đang học trước) |
+| GraphQL.Api (5100) | PATCH /api/students/{id}/status | Cập nhật trạng thái sinh viên |
+
+Các endpoint REST của gateway chỉ dùng để kiểm thử logic gộp dữ liệu, sẽ được thay bằng `POST /graphql` ở tuần sau.
 
 Mã lỗi dùng chung dạng `{ "code": "...", "message": "..." }` với các mã HTTP 400, 404, 409.
 
