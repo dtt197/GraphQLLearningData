@@ -63,3 +63,155 @@ Content-Type: application/json
   "studentId": 1,
   "courseId": 999
 }
+
+################ GraphQL (POST /graphql) ################
+
+### GraphQL 1: danh sach rut gon (chi id va fullName)
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query {
+  students(status: "active") {
+    id
+    fullName
+  }
+}
+
+### GraphQL 2: cung diem cuoi, them nhieu truong
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query {
+  students(status: "active") {
+    id
+    code
+    fullName
+    email
+    status
+  }
+}
+
+### GraphQL 3: truy van long nhau, co bien (gop du lieu tu Student va Course)
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query StudentScreen($id: Int!, $semester: String) {
+  student(id: $id) {
+    code
+    fullName
+    enrollments(semester: $semester) {
+      semester
+      status
+      grade
+      course { code name credits }
+    }
+  }
+}
+
+{
+  "id": 1,
+  "semester": "2026-1"
+}
+
+### GraphQL 4: hoc phan + sinh vien da dang ky
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query {
+  course(id: 1) {
+    code
+    name
+    enrollments {
+      status
+      student { code fullName }
+    }
+  }
+}
+
+### GraphQL 5: loc dang ky theo hoc ky va trang thai
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query {
+  enrollments(semester: "2025-2", status: "completed") {
+    grade
+    student { code fullName }
+    course { code name }
+  }
+}
+
+### GraphQL 6: nhieu truy van trong mot yeu cau (bi danh)
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query {
+  dangHoc: students(status: "active") { code }
+  daTotNghiep: students(status: "graduated") { code }
+  hocPhan: courses(semester: "2026-1") { code name }
+}
+
+### GraphQL 7: mutation doi trang thai
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+mutation {
+  updateStudentStatus(studentId: 3, status: "active") {
+    code
+    status
+  }
+}
+
+### GraphQL 8: mutation dang ky hoc phan
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+mutation {
+  enrollStudent(studentId: 4, courseId: 3) {
+    id
+    semester
+    student { fullName }
+    course { name }
+  }
+}
+
+### GraphQL LOI A: truong khong ton tai (bi tu choi truoc khi chay resolver)
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query {
+  students {
+    id
+    price
+  }
+}
+
+### GraphQL LOI B: sinh vien da tot nghiep khong dang ky duoc (ma STUDENT_NOT_ACTIVE)
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+mutation {
+  enrollStudent(studentId: 5, courseId: 2) {
+    id
+  }
+}
+
+### GraphQL LOI C: hoc phan khong ton tai (ma COURSE_NOT_FOUND)
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+mutation {
+  enrollStudent(studentId: 1, courseId: 999) {
+    id
+  }
+}

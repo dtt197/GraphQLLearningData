@@ -17,6 +17,7 @@ Client -> GraphQL API
 - [x] GraphQL.Api (cổng 5100): gateway gọi Student/Course bằng HttpClient, gộp dữ liệu, ánh xạ lỗi
 - [x] SignalR hub `/hubs/learning` trên gateway: đẩy thông báo đăng ký học mới và đổi trạng thái sinh viên theo nhóm `student:{id}`, `course:{id}`
 - [x] Learning.Client (console): gọi gateway, nhận thông báo thời gian thực, tự theo dõi lại và đồng bộ bằng REST sau khi kết nối lại
+- [x] `POST /graphql` (Hot Chocolate 16): schema Student, Course, Enrollment; query lồng nhau; lọc theo học kỳ, học phần, trạng thái; mutation `enrollStudent`, `updateStudentStatus`; lỗi service được ánh xạ thành `errors[].extensions.code`
 - [ ] GraphQL API
 - [ ] Giao tiếp gRPC giữa GraphQL API và hai service
 
@@ -63,7 +64,7 @@ Chuỗi kết nối được đọc từ cấu hình (`appsettings.json`) và gh
 | Course (5102) | GET /health | Kiểm tra trạng thái |
 | Course (5102) | GET /api/courses?semester= | Danh sách học phần |
 | Course (5102) | GET /api/courses/{id} | Chi tiết học phần |
-| Course (5102) | GET /api/enrollments?studentId=&courseId=&semester=&status= | Danh sách đăng ký học |
+| Course (5102) | GET /api/enrollments?studentId=&courseId=&semester=&status= | Danh sách  đăng ký học |
 | Course (5102) | POST /api/enrollments | Đăng ký học phần |
 | GraphQL.Api (5100) | GET /api/students/{id}/overview?semester=&status= | Sinh viên + đăng ký học + học phần (gộp 2 service) |
 | GraphQL.Api (5100) | GET /api/courses/{id}/overview?semester=&status= | Học phần + sinh viên đã đăng ký (gộp 2 service) |
@@ -77,3 +78,43 @@ Mã lỗi dùng chung dạng `{ "code": "...", "message": "..." }` với các m�
 ## Ghi chú
 - Cảnh báo NuGet NU1903 (GHSA-2m69-gcr7-jv3q) từ gói SQLitePCLRaw.lib.e_sqlite3 2.1.11, phụ thuộc gián tiếp của EF Core SQLite. Rủi ro thấp trong môi trường học tập, theo dõi bản vá từ upstream.
 - `Enrollment` chỉ lưu `StudentId` làm tham chiếu logic, không có khóa ngoại sang DB của Student.Service.
+## GraphQL
+
+Điểm cuối: `POST http://localhost:5100/graphql` (mở bằng trình duyệt để dùng Nitro). Schema SDL: `docs/schema.graphql`.
+
+| Loại | Trường | Mô tả |
+|---|---|---|
+| Query | `students(status)` | Danh sách sinh viên, lọc theo trạng thái |
+| Query | `student(id)` | Một sinh viên; có thể lồng `enrollments(semester, status)` |
+| Query | `courses(semester)` / `course(id)` | Học phần; `course` có thể lồng `enrollments` |
+| Query | `enrollments(studentId, courseId, semester, status)` | Đăng ký học, kèm `student` và `course` |
+| Mutation | `enrollStudent(studentId, courseId)` | Kiểm tra sinh viên đang học, ghi đăng ký, đẩy thông báo SignalR |
+| Mutation | `updateStudentStatus(studentId, status)` | Đổi trạng thái sinh viên, đẩy thông báo SignalR |
+
+Ví dụ truy vấn tổng hợp từ cả hai service:
+
+```graphql
+query {
+  student(id: 1) {
+    fullName
+    enrollments(semester: "2026-1") {
+      status
+      course { code name }
+    }
+  }
+}
+```
+
+Lỗi từ service nội bộ được ánh xạ: `STUDENT_NOT_FOUND`, `STUDENT_NOT_ACTIVE`, `COURSE_NOT_FOUND`, `ALREADY_ENROLLED`, `INVALID_STATUS`, `SERVICE_UNAVAILABLE`, `SERVICE_TIMEOUT`.
+Mã HTTP là 200 với lỗi trong resolver; lỗi sai cú pháp hoặc sai schema trả 4xx.
+
+### Thiết kế
+
+- REST và GraphQL cùng tồn tại trên gateway (chương 4.1.4): REST cho kiểm thử logic gộp dữ liệu, GraphQL cho truy vấn linh hoạt.
+- Mỗi resolver lồng nhau gom dữ liệu bằng các lời gọi theo lô (`by-ids`), nên một danh sách N đăng ký chỉ tốn 2 lời gọi chứ không phải N+1 (vấn đề N+1 ở chương 4.1.3).
+- Giới hạn độ sâu truy vấn là 8 để chống truy vấn lồng vô hạn (`Student -> Enrollment -> Course -> Enrollment -> ...`).
+- Giao tiếp gateway với hai service hiện dùng HttpClient; tuần sau thay bằng gRPC, resolver giữ nguyên vì chỉ phụ thuộc interface.
+
+### Hạn chế đã biết
+- Truy vấn lồng qua nhiều cấp (ví dụ `student.enrollments.course.enrollments`) vẫn có thể gọi service nhiều lần ở cấp sâu; cách xử lý triệt để là DataLoader.
+- Chưa giới hạn độ phức tạp truy vấn ngoài độ sâu, chưa có xác thực.

@@ -7,7 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore" Version="2.85.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.0" />
   </ItemGroup>
-
+  <ItemGroup>
+    <Protobuf Include="../../protos/course.proto" GrpcServices="Server" Link="Protos/course.proto" />
+  </ItemGroup>
 </Project>

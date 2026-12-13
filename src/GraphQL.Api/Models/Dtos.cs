@@ -1,8 +1,12 @@
+using HotChocolate;
+
 namespace GraphQL.Api.Models;
 
 // DTO nhan tu Student.Service va Course.Service
+[GraphQLName("Student")]
 public record StudentDto(int Id, string Code, string FullName, string Email, string Status);
 
+[GraphQLName("Course")]
 public record CourseDto(int Id, string Code, string Name, int Credits, string Semester);
 
 public record EnrollmentDto(int Id, int StudentId, int CourseId, string Semester, string Status, double? Grade);
