@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+option csharp_namespace = "LearningData.Contracts";
+
+package learning.student;
+
+// Hop dong noi bo cua Student.Service: gateway GraphQL goi cac thu tuc nay qua gRPC
+service StudentService {
+  rpc ListStudents (ListStudentsRequest) returns (ListStudentsReply);
+  rpc GetStudent (GetStudentRequest) returns (StudentMessage);
+  rpc GetStudentsByIds (GetStudentsByIdsRequest) returns (ListStudentsReply);
+  rpc SetStudentStatus (SetStudentStatusRequest) returns (StudentMessage);
+}
+
+message StudentMessage {
+  int32 id = 1;
+  string code = 2;
+  string full_name = 3;
+  string email = 4;
+  string status = 5;
+}
+
+// status rong nghia la khong loc
+message ListStudentsRequest {
+  string status = 1;
+}
+
+message ListStudentsReply {
+  repeated StudentMessage students = 1;
+}
+
+message GetStudentRequest {
+  int32 id = 1;
+}
+
+message GetStudentsByIdsRequest {
+  repeated int32 ids = 1;
+}
+
+message SetStudentStatusRequest {
+  int32 id = 1;
+  string status = 2;
+}

@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+option csharp_namespace = "LearningData.Contracts";
+
+package learning.course;
+
+// Hop dong noi bo cua Course.Service (hoc phan va dang ky hoc)
+service CourseService {
+  rpc ListCourses (ListCoursesRequest) returns (ListCoursesReply);
+  rpc GetCourse (GetCourseRequest) returns (CourseMessage);
+  rpc GetCoursesByIds (GetCoursesByIdsRequest) returns (ListCoursesReply);
+  rpc ListEnrollments (ListEnrollmentsRequest) returns (ListEnrollmentsReply);
+  rpc Enroll (EnrollRequest) returns (EnrollmentMessage);
+}
+
+message CourseMessage {
+  int32 id = 1;
+  string code = 2;
+  string name = 3;
+  int32 credits = 4;
+  string semester = 5;
+}
+
+message EnrollmentMessage {
+  int32 id = 1;
+  int32 student_id = 2;
+  int32 course_id = 3;
+  string semester = 4;
+  string status = 5;
+  // optional: phan biet "chua co diem" voi diem 0
+  optional double grade = 6;
+}
+
+message ListCoursesRequest {
+  string semester = 1;
+}
+
+message ListCoursesReply {
+  repeated CourseMessage courses = 1;
+}
+
+message GetCourseRequest {
+  int32 id = 1;
+}
+
+message GetCoursesByIdsRequest {
+  repeated int32 ids = 1;
+}
+
+// optional: co mat nghia la co loc theo truong do
+message ListEnrollmentsRequest {
+  optional int32 student_id = 1;
+  optional int32 course_id = 2;
+  string semester = 3;
+  string status = 4;
+}
+
+message ListEnrollmentsReply {
+  repeated EnrollmentMessage enrollments = 1;
+}
+
+message EnrollRequest {
+  int32 student_id = 1;
+  int32 course_id = 2;
+}

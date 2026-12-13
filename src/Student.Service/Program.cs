@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using LearningData.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -7,6 +8,7 @@ var connectionString = builder.Configuration.GetConnectionString("StudentDb")
     ?? "Data Source=student.db";
 
 builder.Services.AddDbContext<StudentDbContext>(options => options.UseSqlite(connectionString));
+builder.Services.AddGrpc();
 
 var app = builder.Build();
 
@@ -119,10 +121,10 @@ app.MapPatch("/api/students/{id:int}/status", async (int id, UpdateStudentStatus
     await db.SaveChangesAsync();
     return Results.Ok(StudentDto.From(student));
 });
-
+app.MapGrpcService<StudentGrpcService>();
 app.Run();
 
-class Student
+public class Student
 {
     public int Id { get; set; }
     public string Code { get; set; } = "";
@@ -131,7 +133,7 @@ class Student
     public string Status { get; set; } = "active";
 }
 
-class StudentDbContext(DbContextOptions<StudentDbContext> options) : DbContext(options)
+public class StudentDbContext(DbContextOptions<StudentDbContext> options) : DbContext(options)
 {
     public DbSet<Student> Students => Set<Student>();
 }

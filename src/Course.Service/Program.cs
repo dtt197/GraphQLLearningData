@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using LearningData.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -7,7 +8,7 @@ var connectionString = builder.Configuration.GetConnectionString("CourseDb")
     ?? "Data Source=course.db";
 
 builder.Services.AddDbContext<CourseDbContext>(options => options.UseSqlite(connectionString));
-
+builder.Services.AddGrpc();
 var app = builder.Build();
 
 // Khoi tao DB va du lieu mau
@@ -173,9 +174,11 @@ app.MapPost("/api/enrollments", async (CreateEnrollmentRequest request, CourseDb
     return Results.Created($"/api/enrollments/{enrollment.Id}", EnrollmentDto.From(enrollment));
 });
 
+app.MapGrpcService<CourseGrpcService>();
+
 app.Run();
 
-class Course
+public class Course
 {
     public int Id { get; set; }
     public string Code { get; set; } = "";
@@ -184,7 +187,7 @@ class Course
     public string Semester { get; set; } = "";
 }
 
-class Enrollment
+public class Enrollment
 {
     public int Id { get; set; }
     public int StudentId { get; set; }
@@ -194,7 +197,7 @@ class Enrollment
     public double? Grade { get; set; }
 }
 
-class CourseDbContext(DbContextOptions<CourseDbContext> options) : DbContext(options)
+public class CourseDbContext(DbContextOptions<CourseDbContext> options) : DbContext(options)
 {
     public DbSet<Course> Courses => Set<Course>();
     public DbSet<Enrollment> Enrollments => Set<Enrollment>();
