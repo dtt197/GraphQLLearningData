@@ -19,7 +19,7 @@ Client -> GraphQL API
 - [x] Learning.Client (console): gọi gateway, nhận thông báo thời gian thực, tự theo dõi lại và đồng bộ bằng REST sau khi kết nối lại
 - [x] `POST /graphql` (Hot Chocolate 16): schema Student, Course, Enrollment; query lồng nhau; lọc theo học kỳ, học phần, trạng thái; mutation `enrollStudent`, `updateStudentStatus`; lỗi service được ánh xạ thành `errors[].extensions.code`
 - [ ] GraphQL API
-- [ ] Giao tiếp gRPC giữa GraphQL API và hai service
+- [x] Giao tiếp gRPC giữa GraphQL API và hai service: hợp đồng `protos/student.proto`, `protos/course.proto`; deadline mặc định 5 giây; lỗi `StatusCode` được ánh xạ về mã lỗi nghiệp vụ
 
 ## Công nghệ
 C#, .NET 10, ASP.NET Core Minimal API, EF Core SQLite, Docker Compose.
@@ -118,3 +118,25 @@ Mã HTTP là 200 với lỗi trong resolver; lỗi sai cú pháp hoặc sai sche
 ### Hạn chế đã biết
 - Truy vấn lồng qua nhiều cấp (ví dụ `student.enrollments.course.enrollments`) vẫn có thể gọi service nhiều lần ở cấp sâu; cách xử lý triệt để là DataLoader.
 - Chưa giới hạn độ phức tạp truy vấn ngoài độ sâu, chưa có xác thực.
+## gRPC nội bộ
+
+Gateway (`GraphQL.Api`) gọi hai service bằng gRPC. Hợp đồng dùng chung nằm ở thư mục `protos/`: server dùng `GrpcServices="Server"`, gateway dùng `GrpcServices="Client"`, cả hai sinh mã từ cùng một file.
+
+| Service | Cổng REST (HTTP/1.1) | Cổng gRPC (HTTP/2) | Hợp đồng |
+|---|---|---|---|
+| Student.Service | 5101 (container 8080) | 6101 (container 8081) | `protos/student.proto` |
+| Course.Service | 5102 (container 8080) | 6102 (container 8081) | `protos/course.proto` |
+
+Mỗi service mở hai cổng vì gRPC cần HTTP/2 còn REST dùng HTTP/1.1; REST giữ lại để kiểm thử bên ngoài (`curl`), gRPC dành cho giao tiếp nội bộ (bảng 5.1 của giáo trình).
+
+Luồng dữ liệu: client gửi GraphQL (JSON) tới `POST /graphql` → gateway chuyển thành thông điệp protobuf → gọi gRPC tới Student/Course → kết quả được gộp và trả về dạng JSON.
+
+### Xử lý lỗi và deadline
+- Mỗi lời gọi gRPC có deadline mặc định 5 giây (`Services:GrpcDeadlineSeconds`) và nhận `CancellationToken` từ tầng trên.
+- Ánh xạ: `NotFound` → 404, `InvalidArgument` → 400, `AlreadyExists` → 409, `Unavailable` → `SERVICE_UNAVAILABLE` (503), `DeadlineExceeded` → `SERVICE_TIMEOUT` (504). Mã lỗi nghiệp vụ (`STUDENT_NOT_FOUND`, `ALREADY_ENROLLED`...) được server gửi trong metadata `error-code`.
+
+### Đổi cách gọi nội bộ
+`Services:Transport` nhận `grpc` (mặc định) hoặc `http`. Trong Docker: `$env:GATEWAY_TRANSPORT="http"; docker compose up -d graphql-api`. Schema và resolver GraphQL không đổi vì chỉ phụ thuộc `IStudentClient` và `ICourseClient`.
+
+### Chạy kiểm thử deadline
+`$env:GRPC_DEADLINE_SECONDS="0.001"; docker compose up -d graphql-api` rồi gửi một truy vấn GraphQL: nhận lỗi `SERVICE_TIMEOUT`.
