@@ -14,10 +14,14 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="HotChocolate.AspNetCore" Version="16.7.5" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
   </ItemGroup>
   <ItemGroup>
     <Protobuf Include="../../protos/student.proto" GrpcServices="Client" Link="Protos/student.proto" />
     <Protobuf Include="../../protos/course.proto" GrpcServices="Client" Link="Protos/course.proto" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Messaging.Contracts\Messaging.Contracts.csproj" />
   </ItemGroup>
     
 </Project>
