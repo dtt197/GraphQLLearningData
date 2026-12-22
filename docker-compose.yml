@@ -1,11 +1,24 @@
 services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
   student-service:
     build:
       context: .
       dockerfile: src/Student.Service/Dockerfile
-      network: host
-      entitlements:
-        - network.host
     container_name: student-service
     environment:
       - ConnectionStrings__StudentDb=Data Source=/data/student.db
@@ -22,9 +35,6 @@ services:
     build:
       context: .
       dockerfile: src/Course.Service/Dockerfile
-      network: host
-      entitlements:
-        - network.host
     container_name: course-service
     environment:
       - ConnectionStrings__CourseDb=Data Source=/data/course.db
@@ -41,9 +51,6 @@ services:
     build:
       context: .
       dockerfile: src/GraphQL.Api/Dockerfile
-      network: host
-      entitlements:
-        - network.host
     container_name: graphql-api
     environment:
       - Kestrel__Endpoints__Http__Url=http://0.0.0.0:8080
@@ -53,13 +60,35 @@ services:
       - Services__CourseUrl=http://course-service:8080
       - Services__StudentGrpcUrl=http://student-service:8081
       - Services__CourseGrpcUrl=http://course-service:8081
+      - RabbitMq__HostName=rabbitmq
     ports:
       - "5100:8080"
     depends_on:
-      - student-service
-      - course-service
+      student-service:
+        condition: service_started
+      course-service:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Khong dat container_name de co the chay nhieu ban: docker compose up -d --scale enrollment-worker=3
+  enrollment-worker:
+    build:
+      context: .
+      dockerfile: src/Enrollment.Worker/Dockerfile
+    environment:
+      - RabbitMq__HostName=rabbitmq
+      - Services__CourseGrpcUrl=http://course-service:8081
+      - Worker__SimulatedProcessingSeconds=${WORKER_DELAY_SECONDS:-2}
+    depends_on:
+      course-service:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   student-data:
   course-data:
+  rabbitmq-data:
