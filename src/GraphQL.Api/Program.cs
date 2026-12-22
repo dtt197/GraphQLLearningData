@@ -2,26 +2,45 @@ using System.Diagnostics;
 using GraphQL.Api.Clients;
 using GraphQL.Api.Hubs;
 using GraphQL.Api.Models;
-using GraphQL.Api.Services;
 using GraphQL.Api.Schema;
+using GraphQL.Api.Services;
+using LearningData.Contracts;
 
 var builder = WebApplication.CreateBuilder(args);
 
 string GetServiceUrl(string key) =>
     builder.Configuration[key] ?? throw new InvalidOperationException($"Thieu cau hinh {key}");
 
-// Dia chi service doc tu cau hinh; trong Docker ghi de bang bien moi truong Services__StudentUrl, Services__CourseUrl
-builder.Services.AddHttpClient<IStudentClient, HttpStudentClient>(client =>
-{
-    client.BaseAddress = new Uri(GetServiceUrl("Services:StudentUrl"));
-    client.Timeout = TimeSpan.FromSeconds(5);
-});
+// Cach gateway goi cac service noi bo: grpc (mac dinh) hoac http. Dia chi doc tu cau hinh;
+// trong Docker ghi de bang bien moi truong Services__...
+var useGrpc = !string.Equals(
+    builder.Configuration["Services:Transport"], "http", StringComparison.OrdinalIgnoreCase);
 
-builder.Services.AddHttpClient<ICourseClient, HttpCourseClient>(client =>
+if (useGrpc)
 {
-    client.BaseAddress = new Uri(GetServiceUrl("Services:CourseUrl"));
-    client.Timeout = TimeSpan.FromSeconds(5);
-});
+    // Client stub sinh tu student.proto va course.proto (giao trinh 5.2.4)
+    builder.Services.AddGrpcClient<StudentService.StudentServiceClient>(options =>
+        options.Address = new Uri(GetServiceUrl("Services:StudentGrpcUrl")));
+    builder.Services.AddGrpcClient<CourseService.CourseServiceClient>(options =>
+        options.Address = new Uri(GetServiceUrl("Services:CourseGrpcUrl")));
+
+    builder.Services.AddScoped<IStudentClient, GrpcStudentClient>();
+    builder.Services.AddScoped<ICourseClient, GrpcCourseClient>();
+}
+else
+{
+    builder.Services.AddHttpClient<IStudentClient, HttpStudentClient>(client =>
+    {
+        client.BaseAddress = new Uri(GetServiceUrl("Services:StudentUrl"));
+        client.Timeout = TimeSpan.FromSeconds(5);
+    });
+
+    builder.Services.AddHttpClient<ICourseClient, HttpCourseClient>(client =>
+    {
+        client.BaseAddress = new Uri(GetServiceUrl("Services:CourseUrl"));
+        client.Timeout = TimeSpan.FromSeconds(5);
+    });
+}
 
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<IEventNotifier, SignalREventNotifier>();
@@ -48,7 +67,7 @@ builder.Services
 
         return error;
     })
-    // Gioi han do sau truy van: chong truy van long vo han (Student -> Enrollment -> Course -> ...)
+    // Gioi han do sau truy van: chong truy van long vo han
     .AddMaxExecutionDepthRule(8);
 
 var app = builder.Build();
@@ -83,7 +102,14 @@ app.Use(async (context, next) =>
     }
 });
 
-app.MapGet("/", () => Results.Ok(new { service = "GraphQL.Api", status = "running" }));
+app.Logger.LogInformation("Gateway goi service noi bo bang: {Transport}", useGrpc ? "gRPC" : "HTTP");
+
+app.MapGet("/", () => Results.Ok(new
+{
+    service = "GraphQL.Api",
+    status = "running",
+    transport = useGrpc ? "grpc" : "http"
+}));
 
 app.MapGet("/health", () => Results.Ok(new { service = "GraphQL.Api", status = "healthy" }));
 
@@ -93,7 +119,7 @@ app.MapHub<LearningHub>("/hubs/learning");
 // Diem cuoi GraphQL duy nhat (mo bang trinh duyet de dung Nitro, cong cu thu truy van)
 app.MapGraphQL("/graphql");
 
-// ---- Endpoint REST tam de kiem thu logic gop du lieu (tuan sau thay bang POST /graphql) ----
+// ---- Endpoint REST tam de kiem thu logic gop du lieu ----
 
 app.MapGet("/api/students", async (string? status, IStudentClient students, CancellationToken ct) =>
     Results.Ok(await students.GetStudentsAsync(status, ct)));

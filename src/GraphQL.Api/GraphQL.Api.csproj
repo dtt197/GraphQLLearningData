@@ -7,7 +7,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.37.0" />
+    <PackageReference Include="Grpc.Net.ClientFactory" Version="2.85.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <PackageReference Include="HotChocolate.AspNetCore" Version="16.7.5" />
   </ItemGroup>
-
+  <ItemGroup>
+    <Protobuf Include="../../protos/student.proto" GrpcServices="Client" Link="Protos/student.proto" />
+    <Protobuf Include="../../protos/course.proto" GrpcServices="Client" Link="Protos/course.proto" />
+  </ItemGroup>
+    
 </Project>
