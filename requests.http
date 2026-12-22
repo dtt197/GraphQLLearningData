@@ -215,3 +215,68 @@ mutation {
     id
   }
 }
+
+
+################ Bat dong bo voi RabbitMQ (chuong 6) ################
+
+### Async 1: gui yeu cau dang ky vao hang doi (202 Accepted)
+# @name submit
+POST {{gateway}}/api/enrollment-requests
+Content-Type: application/json
+
+{
+  "studentId": 4,
+  "courseId": 3
+}
+
+### Async 2: doc trang thai (Processing -> Completed)
+GET {{gateway}}/api/enrollment-requests/{{submit.response.body.requestId}}
+
+### Async 3: loi nghiep vu duoc bao ngay o bien (sinh vien da tot nghiep -> 409)
+POST {{gateway}}/api/enrollment-requests
+Content-Type: application/json
+
+{
+  "studentId": 5,
+  "courseId": 2
+}
+
+### Async 4: hoc phan khong ton tai -> 404
+POST {{gateway}}/api/enrollment-requests
+Content-Type: application/json
+
+{
+  "studentId": 1,
+  "courseId": 999
+}
+
+### GraphQL Async 1: mutation dua yeu cau vao hang doi
+# @name gqlSubmit
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+mutation {
+  requestEnrollment(studentId: 2, courseId: 3) {
+    requestId
+    status
+    statusUrl
+  }
+}
+
+### GraphQL Async 2: hoi trang thai yeu cau
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query Status($id: UUID!) {
+  enrollmentRequest(requestId: $id) {
+    status
+    studentId
+    courseId
+  }
+}
+
+{
+  "id": "{{gqlSubmit.response.body.$.data.requestEnrollment.requestId}}"
+}
