@@ -14,4 +14,10 @@ public sealed class Mutation
     public Task<StudentDto> UpdateStudentStatus(
         int studentId, string status, LearningDataService service, CancellationToken ct)
         => service.UpdateStudentStatusAsync(studentId, status, ct);
+
+    
+    // Bat dong bo: dua yeu cau vao hang doi RabbitMQ, tra ve ngay trang thai Processing
+    public Task<EnrollmentRequestStatus> RequestEnrollment(
+        int studentId, int courseId, EnrollmentRequestService service, CancellationToken ct)
+        => service.SubmitAsync(studentId, courseId, ct);
 }

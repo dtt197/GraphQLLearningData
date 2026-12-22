@@ -46,6 +46,10 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<IEventNotifier, SignalREventNotifier>();
 builder.Services.AddScoped<LearningDataService>();
 
+// Hang doi RabbitMQ (giao trinh chuong 6): gateway la producer
+builder.Services.AddSingleton<RabbitMqPublisher>();
+builder.Services.AddSingleton<EnrollmentRequestStore>();
+builder.Services.AddScoped<EnrollmentRequestService>();
 // GraphQL: schema sinh tu cac lop trong thu muc Schema (implementation-first)
 builder.Services
     .AddGraphQLServer()
@@ -154,6 +158,23 @@ app.MapPost("/api/enrollments", async (
 {
     var enrollment = await service.EnrollStudentAsync(request.StudentId, request.CourseId, ct);
     return Results.Json(enrollment, statusCode: StatusCodes.Status201Created);
+});
+
+// 202 Accepted: he thong da tiep nhan, ket qua cuoi cung chua san sang (giao trinh 6.3.1)
+app.MapPost("/api/enrollment-requests", async (
+    EnrollStudentRequest request, EnrollmentRequestService service, CancellationToken ct) =>
+{
+    var accepted = await service.SubmitAsync(request.StudentId, request.CourseId, ct);
+    return Results.Accepted(accepted.StatusUrl, accepted);
+});
+
+app.MapGet("/api/enrollment-requests/{requestId:guid}", async (
+    Guid requestId, EnrollmentRequestService service, CancellationToken ct) =>
+{
+    var status = await service.GetStatusAsync(requestId, ct);
+    return status is null
+        ? Results.NotFound(new ApiError("REQUEST_NOT_FOUND", "Khong tim thay yeu cau dang ky."))
+        : Results.Ok(status);
 });
 
 app.Run();

@@ -26,4 +26,10 @@ public sealed class Query
         int? studentId, int? courseId, string? semester, string? status,
         LearningDataService service, CancellationToken ct)
         => service.GetEnrollmentNodesAsync(studentId, courseId, semester, status, null, null, ct);
+
+    
+    // Trang thai mot yeu cau dang ky bat dong bo (Processing -> Completed)
+    public Task<EnrollmentRequestStatus?> GetEnrollmentRequest(
+        Guid requestId, EnrollmentRequestService service, CancellationToken ct)
+        => service.GetStatusAsync(requestId, ct);
 }
