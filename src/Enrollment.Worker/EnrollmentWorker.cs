@@ -8,7 +8,8 @@ using RabbitMQ.Client.Events;
 
 namespace LearningData.Workers;
 
-// Dich vu xu ly nen (worker service pattern): lang nghe hang doi, xu ly tung cong viec, ack/nack thu cong
+// Worker nhan job tu hang doi, xu ly xong thi PHAT SU KIEN len event bus.
+// Worker khong biet (va khong can biet) ai se nhan su kien.
 public sealed class EnrollmentWorker(
     IConfiguration configuration,
     CourseService.CourseServiceClient courseClient,
@@ -16,7 +17,6 @@ public sealed class EnrollmentWorker(
 {
     private readonly string _hostName = configuration["RabbitMq:HostName"] ?? "localhost";
 
-    // Mo phong xu ly lau, de quan sat hang doi va nhieu worker (giong Task.Delay trong giao trinh 6.3.2)
     private readonly TimeSpan _processingDelay =
         TimeSpan.FromSeconds(configuration.GetValue("Worker:SimulatedProcessingSeconds", 2.0));
 
@@ -27,7 +27,6 @@ public sealed class EnrollmentWorker(
             var factory = new ConnectionFactory
             {
                 HostName = _hostName,
-                // Tu dong phuc hoi ket noi: consumer duoc dang ky lai, hang doi khai bao lai (giao trinh 6.2.6)
                 AutomaticRecoveryEnabled = true,
                 NetworkRecoveryInterval = TimeSpan.FromSeconds(10)
             };
@@ -35,7 +34,7 @@ public sealed class EnrollmentWorker(
             await using var connection = await ConnectWithRetryAsync(factory, stoppingToken);
             await using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
 
-            // Khai bao hang doi la thao tac idempotent: worker va gateway deu khai bao duoc, khong can lo thu tu khoi dong
+            // Hang doi cong viec (chuong 6)
             await channel.QueueDeclareAsync(
                 queue: MessagingNames.EnrollmentQueue,
                 durable: true,
@@ -44,21 +43,30 @@ public sealed class EnrollmentWorker(
                 arguments: null,
                 cancellationToken: stoppingToken);
 
-            // Moi worker chi giu 1 thong diep chua ack: cac worker canh tranh chia deu cong viec
+            // Event bus (chuong 7): khai bao exchange la thao tac idempotent
+            await channel.ExchangeDeclareAsync(
+                exchange: MessagingNames.EventsExchange,
+                type: ExchangeType.Topic,
+                durable: true,
+                autoDelete: false,
+                arguments: null,
+                cancellationToken: stoppingToken);
+
             await channel.BasicQosAsync(
                 prefetchSize: 0, prefetchCount: 1, global: false, cancellationToken: stoppingToken);
 
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += (_, eventArgs) => HandleAsync(channel, eventArgs, stoppingToken);
 
-            // autoAck: false -> broker giu thong diep cho den khi worker ack
             await channel.BasicConsumeAsync(
                 queue: MessagingNames.EnrollmentQueue,
                 autoAck: false,
                 consumer: consumer,
                 cancellationToken: stoppingToken);
 
-            logger.LogInformation("Enrollment.Worker dang lang nghe hang doi {Queue}.", MessagingNames.EnrollmentQueue);
+            logger.LogInformation(
+                "Enrollment.Worker dang lang nghe hang doi {Queue}, se phat su kien len exchange {Exchange}.",
+                MessagingNames.EnrollmentQueue, MessagingNames.EventsExchange);
 
             await Task.Delay(Timeout.Infinite, stoppingToken);
         }
@@ -70,6 +78,8 @@ public sealed class EnrollmentWorker(
 
     private async Task HandleAsync(IChannel channel, BasicDeliverEventArgs eventArgs, CancellationToken ct)
     {
+        var deliveryTag = eventArgs.DeliveryTag;
+
         EnrollmentRequestMessage? job = null;
         try
         {
@@ -80,13 +90,13 @@ public sealed class EnrollmentWorker(
             // job van la null, xu ly ben duoi
         }
 
-        // Thong diep hong: tu choi, khong dua lai hang doi vi lan sau van hong (giao trinh 6.2.4)
+        // Thong diep hong: loai bo, khong dua lai hang doi vi lan sau van hong
         if (job is null)
         {
             logger.LogError(
                 "Thong diep hong (MessageId={MessageId}), loai bo khong dua lai hang doi.",
                 eventArgs.BasicProperties.MessageId);
-            await channel.BasicNackAsync(eventArgs.DeliveryTag, multiple: false, requeue: false);
+            await SafeNackAsync(channel, deliveryTag, requeue: false);
             return;
         }
 
@@ -96,64 +106,167 @@ public sealed class EnrollmentWorker(
                 "Nhan yeu cau {RequestId}: sinh vien {StudentId} -> hoc phan {CourseId}{Redelivered}",
                 job.RequestId, job.StudentId, job.CourseId, eventArgs.Redelivered ? " (giao lai)" : "");
 
-            await Task.Delay(_processingDelay, ct);
+            await ProcessAsync(channel, job, ct);
 
-            var reply = await courseClient.EnrollAsync(
-                new EnrollRequest { StudentId = job.StudentId, CourseId = job.CourseId },
-                deadline: DateTime.UtcNow.AddSeconds(10),
-                cancellationToken: ct);
-
-            logger.LogInformation(
-                "Da xu ly yeu cau {RequestId}: dang ky #{EnrollmentId} ({Semester})",
-                job.RequestId, reply.Id, reply.Semester);
-
-            await channel.BasicAckAsync(eventArgs.DeliveryTag, multiple: false);
+            // Chi ack SAU KHI da phat su kien. Neu ack truoc roi phat sau, tien trinh chet o giua se
+            // dan den "da dang ky xong nhung khong ai biet" (giao trinh 7.3.1).
+            await channel.BasicAckAsync(deliveryTag, multiple: false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Worker dang dung khi chua ack: RabbitMQ se giao lai thong diep (at-least-once)
             logger.LogWarning("Worker dung khi dang xu ly {RequestId}, thong diep se duoc giao lai.", job.RequestId);
-        }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.AlreadyExists)
-        {
-            // Co the xay ra khi thong diep bi giao lai hoac nguoi dung gui trung: ack de xu ly idempotent
-            logger.LogWarning("Yeu cau {RequestId} trung lap (sinh vien da dang ky), bo qua.", job.RequestId);
-            await channel.BasicAckAsync(eventArgs.DeliveryTag, multiple: false);
         }
         catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
         {
-            // Loi tam thoi cua Course.Service: dua lai hang doi de thu lai, nghi 5 giay de khong quay vong lien tuc
+            // Loi tam thoi cua Course.Service: dua lai hang doi de thu lai
             logger.LogWarning(
                 "Course.Service tam thoi khong san sang ({Status}), dua yeu cau {RequestId} lai hang doi.",
                 ex.StatusCode, job.RequestId);
-
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            await channel.BasicNackAsync(eventArgs.DeliveryTag, multiple: false, requeue: true);
+            await RequeueLaterAsync(channel, deliveryTag, ct);
         }
         catch (RpcException ex)
         {
-            // Loi vinh vien (vi du hoc phan khong ton tai): khong thu lai
-            logger.LogError(
-                "Yeu cau {RequestId} bi tu choi vinh vien: {Status} - {Detail}",
-                job.RequestId, ex.StatusCode, ex.Status.Detail);
-            await channel.BasicNackAsync(eventArgs.DeliveryTag, multiple: false, requeue: false);
+            // Loi nghiep vu vinh vien: khong thu lai, bao ket qua bang su kien enrollment.failed
+            await FailAsync(channel, deliveryTag, job, ex, ct);
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Loi khong du kien khi xu ly yeu cau {RequestId}, loai bo.", job.RequestId);
-            await channel.BasicNackAsync(eventArgs.DeliveryTag, multiple: false, requeue: false);
+            // Phan lon la loi tam thoi khi phat su kien (broker): thu lai sau
+            logger.LogError(ex, "Loi khong du kien khi xu ly yeu cau {RequestId}, dua lai hang doi.", job.RequestId);
+            await RequeueLaterAsync(channel, deliveryTag, ct);
         }
     }
 
-    // RabbitMQ co the chua san sang khi worker khoi dong (depends_on khong dam bao): thu lai den khi duoc
+    private async Task ProcessAsync(IChannel channel, EnrollmentRequestMessage job, CancellationToken ct)
+    {
+        await Task.Delay(_processingDelay, ct);
+
+        EnrollmentMessage enrollment;
+        var alreadyEnrolled = false;
+
+        try
+        {
+            enrollment = await courseClient.EnrollAsync(
+                new EnrollRequest { StudentId = job.StudentId, CourseId = job.CourseId },
+                deadline: DateTime.UtcNow.AddSeconds(10),
+                cancellationToken: ct);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.AlreadyExists)
+        {
+            // Xu ly idempotent: job bi giao lai hoac nguoi dung gui trung. Ket qua mong muon (da dang ky)
+            // da dat duoc, nen coi la hoan tat va lay dang ky hien co.
+            alreadyEnrolled = true;
+            var existing = await courseClient.ListEnrollmentsAsync(
+                new ListEnrollmentsRequest { StudentId = job.StudentId, CourseId = job.CourseId },
+                deadline: DateTime.UtcNow.AddSeconds(10),
+                cancellationToken: ct);
+
+            var found = existing.Enrollments.FirstOrDefault(e => e.Status != "dropped");
+            if (found is null)
+            {
+                throw;
+            }
+
+            enrollment = found;
+        }
+
+        var completed = new EnrollmentCompletedEvent(
+            EventIds.For(job.RequestId, EventRoutingKeys.EnrollmentCompleted),
+            EventVersions.Current,
+            job.RequestId,
+            job.StudentId,
+            job.CourseId,
+            enrollment.Id,
+            enrollment.Semester,
+            alreadyEnrolled,
+            DateTimeOffset.UtcNow);
+
+        await PublishEventAsync(channel, EventRoutingKeys.EnrollmentCompleted, completed.EventId, completed, ct);
+
+        logger.LogInformation(
+            "Da xu ly yeu cau {RequestId}: dang ky #{EnrollmentId} ({Semester}){Duplicate}. Da phat su kien {RoutingKey}.",
+            job.RequestId, enrollment.Id, enrollment.Semester,
+            alreadyEnrolled ? " [da dang ky tu truoc]" : "", EventRoutingKeys.EnrollmentCompleted);
+    }
+
+    private async Task FailAsync(
+        IChannel channel, ulong deliveryTag, EnrollmentRequestMessage job, RpcException ex, CancellationToken ct)
+    {
+        var reasonCode = ex.Trailers.GetValue("error-code") ?? ex.StatusCode.ToString().ToUpperInvariant();
+        logger.LogError(
+            "Yeu cau {RequestId} that bai vinh vien: {Code} - {Detail}", job.RequestId, reasonCode, ex.Status.Detail);
+
+        try
+        {
+            var failed = new EnrollmentFailedEvent(
+                EventIds.For(job.RequestId, EventRoutingKeys.EnrollmentFailed),
+                EventVersions.Current,
+                job.RequestId,
+                job.StudentId,
+                job.CourseId,
+                reasonCode,
+                ex.Status.Detail,
+                DateTimeOffset.UtcNow);
+
+            await PublishEventAsync(channel, EventRoutingKeys.EnrollmentFailed, failed.EventId, failed, ct);
+            await channel.BasicAckAsync(deliveryTag, multiple: false);
+        }
+        catch (Exception publishEx) when (publishEx is not OperationCanceledException)
+        {
+            logger.LogError(
+                publishEx, "Khong phat duoc su kien that bai cho yeu cau {RequestId}, dua lai hang doi.", job.RequestId);
+            await RequeueLaterAsync(channel, deliveryTag, ct);
+        }
+    }
+
+    // Phat su kien len topic exchange: khac chuong 6 o cho exchange la ten that, routing key la chu de su kien
+    private static async Task PublishEventAsync<TEvent>(
+        IChannel channel, string routingKey, Guid eventId, TEvent evt, CancellationToken ct)
+    {
+        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(evt));
+        var properties = new BasicProperties
+        {
+            ContentType = "application/json",
+            MessageId = eventId.ToString(),
+            Type = typeof(TEvent).Name,
+            Persistent = true
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: MessagingNames.EventsExchange,
+            routingKey: routingKey,
+            mandatory: false,
+            basicProperties: properties,
+            body: body,
+            cancellationToken: ct);
+    }
+
+    private async Task RequeueLaterAsync(IChannel channel, ulong deliveryTag, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await SafeNackAsync(channel, deliveryTag, requeue: true);
+    }
+
+    private async Task SafeNackAsync(IChannel channel, ulong deliveryTag, bool requeue)
+    {
+        try
+        {
+            await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: requeue);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Khong gui duoc nack (kenh co the da dong); RabbitMQ se giao lai thong diep.");
+        }
+    }
+
     private async Task<IConnection> ConnectWithRetryAsync(ConnectionFactory factory, CancellationToken ct)
     {
         while (true)

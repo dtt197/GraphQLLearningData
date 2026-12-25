@@ -20,6 +20,7 @@ Client -> GraphQL API
 - [x] `POST /graphql` (Hot Chocolate 16): schema Student, Course, Enrollment; query lồng nhau; lọc theo học kỳ, học phần, trạng thái; mutation `enrollStudent`, `updateStudentStatus`; lỗi service được ánh xạ thành `errors[].extensions.code`
 - [ ] GraphQL API
 - [x] Giao tiếp gRPC giữa GraphQL API và hai service: hợp đồng `protos/student.proto`, `protos/course.proto`; deadline mặc định 5 giây; lỗi `StatusCode` được ánh xạ về mã lỗi nghiệp vụ
+- [x] RabbitMQ (hàng đợi bền vững `learning.enrollment.requests`) và `Enrollment.Worker`: đăng ký học bất đồng bộ, trả `202 Accepted` với trạng thái `Processing`; ack thủ công; chạy được nhiều worker cạnh tranh
 
 ## Công nghệ
 C#, .NET 10, ASP.NET Core Minimal API, EF Core SQLite, Docker Compose.
@@ -140,3 +141,25 @@ Luồng dữ liệu: client gửi GraphQL (JSON) tới `POST /graphql` → gatew
 
 ### Chạy kiểm thử deadline
 `$env:GRPC_DEADLINE_SECONDS="0.001"; docker compose up -d graphql-api` rồi gửi một truy vấn GraphQL: nhận lỗi `SERVICE_TIMEOUT`.
+
+## Xử lý bất đồng bộ với RabbitMQ
+
+Luồng: `POST /api/enrollment-requests` (hoặc mutation `requestEnrollment`) → gateway kiểm tra nhanh sinh viên, học phần, đăng ký trùng → gửi `EnrollmentRequestMessage` vào hàng đợi bền vững `learning.enrollment.requests` → trả ngay `202 Accepted` với `status = Processing` → `Enrollment.Worker` nhận, gọi `Course.Service.Enroll` qua gRPC, ack.
+
+| Thành phần | Vai trò |
+|---|---|
+| `src/Messaging.Contracts` | Tên hàng đợi và kiểu thông điệp dùng chung |
+| `GraphQL.Api` (`RabbitMqPublisher`) | Producer: một kết nối dùng lâu, mở kênh ngắn hạn cho mỗi lần gửi; thông điệp `Persistent` |
+| `src/Enrollment.Worker` | Consumer: `autoAck: false`, `prefetch = 1`, tự kết nối lại RabbitMQ |
+| RabbitMQ (cổng 5672, quản trị 15672) | Broker, dữ liệu lưu trong volume `rabbitmq-data` |
+
+Xử lý ack/nack: thành công → ack; thông điệp hỏng hoặc lỗi vĩnh viễn → `nack requeue=false`; lỗi tạm thời (`Unavailable`, `DeadlineExceeded`) → `nack requeue=true` sau 5 giây; yêu cầu trùng → ack (idempotent).
+Trạng thái: `Processing` cho đến khi đăng ký xuất hiện ở Course.Service rồi `Completed`.
+
+Chạy nhiều worker: `docker compose up -d --scale enrollment-worker=3`.
+Kéo dài thời gian xử lý để quan sát: `$env:WORKER_DELAY_SECONDS="20"; docker compose up -d enrollment-worker`.
+
+### Hạn chế đã biết
+- Trạng thái yêu cầu lưu trong bộ nhớ của gateway, mất khi gateway khởi động lại; trạng thái `Completed` được suy ra, chưa do worker thông báo (sẽ có sự kiện hoàn tất ở chương 7).
+- Chưa có publisher confirms và dead-letter queue: thông điệp lỗi vĩnh viễn bị loại bỏ.
+- Tài khoản RabbitMQ `guest` chỉ dùng cho học tập.
