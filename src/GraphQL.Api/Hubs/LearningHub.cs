@@ -31,6 +31,20 @@ public sealed class LearningHub(ILogger<LearningHub> logger) : Hub
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, LearningGroups.ForCourse(courseId));
     }
 
+    // Theo doi ket qua cua MOT yeu cau dang ky bat dong bo
+    public async Task WatchEnrollmentRequest(string requestId)
+    {
+        var id = ParseRequestId(requestId);
+        await Groups.AddToGroupAsync(Context.ConnectionId, LearningGroups.ForRequest(id));
+        logger.LogInformation("Ket noi {ConnectionId} theo doi yeu cau {RequestId}", Context.ConnectionId, id);
+    }
+
+    public async Task UnwatchEnrollmentRequest(string requestId)
+    {
+        var id = ParseRequestId(requestId);
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, LearningGroups.ForRequest(id));
+    }
+
     public override Task OnConnectedAsync()
     {
         logger.LogInformation("SignalR: {ConnectionId} da ket noi", Context.ConnectionId);
@@ -51,6 +65,9 @@ public sealed class LearningHub(ILogger<LearningHub> logger) : Hub
             throw new HubException("Ma phai lon hon 0.");
         }
     }
+
+    private static Guid ParseRequestId(string requestId) =>
+        Guid.TryParse(requestId, out var id) ? id : throw new HubException("Ma yeu cau khong hop le.");
 }
 
 // Ten nhom theo mau trong giao trinh (submission:{id})
@@ -59,4 +76,6 @@ public static class LearningGroups
     public static string ForStudent(int studentId) => $"student:{studentId}";
 
     public static string ForCourse(int courseId) => $"course:{courseId}";
+
+    public static string ForRequest(Guid requestId) => $"request:{requestId}";
 }

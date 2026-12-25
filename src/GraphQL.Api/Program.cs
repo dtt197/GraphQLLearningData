@@ -50,6 +50,7 @@ builder.Services.AddScoped<LearningDataService>();
 builder.Services.AddSingleton<RabbitMqPublisher>();
 builder.Services.AddSingleton<EnrollmentRequestStore>();
 builder.Services.AddScoped<EnrollmentRequestService>();
+builder.Services.AddHostedService<EnrollmentResultSubscriber>();
 // GraphQL: schema sinh tu cac lop trong thu muc Schema (implementation-first)
 builder.Services
     .AddGraphQLServer()
