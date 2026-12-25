@@ -21,6 +21,7 @@ Client -> GraphQL API
 - [ ] GraphQL API
 - [x] Giao tiếp gRPC giữa GraphQL API và hai service: hợp đồng `protos/student.proto`, `protos/course.proto`; deadline mặc định 5 giây; lỗi `StatusCode` được ánh xạ về mã lỗi nghiệp vụ
 - [x] RabbitMQ (hàng đợi bền vững `learning.enrollment.requests`) và `Enrollment.Worker`: đăng ký học bất đồng bộ, trả `202 Accepted` với trạng thái `Processing`; ack thủ công; chạy được nhiều worker cạnh tranh
+- [x] Pub/sub với RabbitMQ topic exchange `learning.events`: worker phát `enrollment.completed` / `enrollment.failed`, gateway phát `enrollment.requested`; gateway (cầu nối SignalR) và `Analytics.Worker` là hai subscriber độc lập, mỗi bên một queue bền vững
 
 ## Công nghệ
 C#, .NET 10, ASP.NET Core Minimal API, EF Core SQLite, Docker Compose.
@@ -163,3 +164,35 @@ Kéo dài thời gian xử lý để quan sát: `$env:WORKER_DELAY_SECONDS="20";
 - Trạng thái yêu cầu lưu trong bộ nhớ của gateway, mất khi gateway khởi động lại; trạng thái `Completed` được suy ra, chưa do worker thông báo (sẽ có sự kiện hoàn tất ở chương 7).
 - Chưa có publisher confirms và dead-letter queue: thông điệp lỗi vĩnh viễn bị loại bỏ.
 - Tài khoản RabbitMQ `guest` chỉ dùng cho học tập.
+
+## Kiến trúc hướng sự kiện (pub/sub)
+
+| Sự kiện (routing key) | Ai phát | Ai nhận |
+|---|---|---|
+| `enrollment.requested` | Gateway, sau khi đưa job vào hàng đợi | Analytics (`enrollment.*`) |
+| `enrollment.completed` | Enrollment.Worker, sau khi đăng ký xong | Gateway (cập nhật trạng thái, SignalR), Analytics |
+| `enrollment.failed` | Enrollment.Worker, khi lỗi nghiệp vụ vĩnh viễn | Gateway, Analytics |
+
+Exchange `learning.events` (topic, bền vững). Mỗi subscriber có queue riêng: `learning.gateway.enrollment-results`, `learning.analytics.enrollment-events`. Thêm một dịch vụ mới chỉ cần tạo queue và bind, không sửa worker hay gateway.
+
+### Bốn mức phụ thuộc trong hệ thống
+
+| Ranh giới | Mô hình | Bên gửi biết gì về bên nhận | Chạy đồng thời? |
+|---|---|---|---|
+| Client ↔ Gateway | REST, GraphQL | URL | Có |
+| Gateway ↔ Student/Course | gRPC | Hợp đồng `.proto` | Có |
+| Gateway → Worker | Hàng đợi | Tên hàng đợi | Không |
+| Worker → Gateway, Analytics | Pub/sub | Không biết ai nhận | Không (queue bền vững) |
+| Gateway → Client | SignalR | Tên nhóm | Có |
+
+### Chạy nhiều kịch bản
+- Client: `arequest <maSV> <maHP>` rồi quan sát `[Ket qua]`.
+- Tạm dừng subscriber: `docker compose stop analytics-worker`, gửi vài yêu cầu, bật lại và xem backlog được xử lý.
+- Đổi mẫu đăng ký: `$env:ANALYTICS_PATTERN="enrollment.completed"; docker compose up -d analytics-worker`.
+
+### Hạn chế đã biết
+- Khử trùng lặp theo `EventId` lưu trong bộ nhớ nên mất khi subscriber khởi động lại; hệ thống thật lưu trong cơ sở dữ liệu hoặc Redis kèm TTL.
+- Chưa có transactional outbox: gửi job và phát `enrollment.requested` là hai thao tác riêng; phát sự kiện phụ thất bại chỉ được ghi log.
+- Chưa có dead-letter queue và retry có backoff; sự kiện không xử lý được bị loại bỏ.
+- Sự kiện phát trước khi queue của subscriber được khai báo lần đầu sẽ mất (topic exchange không có binding thì bỏ sự kiện). Compose cho worker chạy sau gateway để tránh trường hợp này.
+- Trạng thái yêu cầu lưu trong bộ nhớ gateway; sau khi khởi động lại gateway chỉ khôi phục được những yêu cầu có sự kiện kết quả đến sau đó.
