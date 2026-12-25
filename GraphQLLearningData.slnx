@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Analytics.Worker/Analytics.Worker.csproj" />
     <Project Path="src/Course.Service/Course.Service.csproj" />
     <Project Path="src/Enrollment.Worker/Enrollment.Worker.csproj" />
     <Project Path="src/GraphQL.Api/GraphQL.Api.csproj" />
