@@ -22,6 +22,7 @@ Client -> GraphQL API
 - [x] Giao tiếp gRPC giữa GraphQL API và hai service: hợp đồng `protos/student.proto`, `protos/course.proto`; deadline mặc định 5 giây; lỗi `StatusCode` được ánh xạ về mã lỗi nghiệp vụ
 - [x] RabbitMQ (hàng đợi bền vững `learning.enrollment.requests`) và `Enrollment.Worker`: đăng ký học bất đồng bộ, trả `202 Accepted` với trạng thái `Processing`; ack thủ công; chạy được nhiều worker cạnh tranh
 - [x] Pub/sub với RabbitMQ topic exchange `learning.events`: worker phát `enrollment.completed` / `enrollment.failed`, gateway phát `enrollment.requested`; gateway (cầu nối SignalR) và `Analytics.Worker` là hai subscriber độc lập, mỗi bên một queue bền vững
+- [x] Vận hành (chương 8): health check Docker và `/health/ready`, retry gRPC (backoff mũ + jitter) cho thao tác đọc/lũy đẳng, `Idempotency-Key`, dừng êm worker, log JSON, phòng thí nghiệm lỗi một phần
 
 ## Công nghệ
 C#, .NET 10, ASP.NET Core Minimal API, EF Core SQLite, Docker Compose.
@@ -196,3 +197,42 @@ Exchange `learning.events` (topic, bền vững). Mỗi subscriber có queue ri�
 - Chưa có dead-letter queue và retry có backoff; sự kiện không xử lý được bị loại bỏ.
 - Sự kiện phát trước khi queue của subscriber được khai báo lần đầu sẽ mất (topic exchange không có binding thì bỏ sự kiện). Compose cho worker chạy sau gateway để tránh trường hợp này.
 - Trạng thái yêu cầu lưu trong bộ nhớ gateway; sau khi khởi động lại gateway chỉ khôi phục được những yêu cầu có sự kiện kết quả đến sau đó.
+## Vận hành và chịu lỗi (chương 8)
+
+### Ba mức quan sát
+| Mức | Công cụ | Ví dụ |
+|---|---|---|
+| Container | `docker compose ps`, `docker stats --no-stream` | `student-service (healthy)` |
+| Ứng dụng | `GET /health` (liveness), `GET /health/ready` (readiness, kiểm tra sâu) | `rabbitmq: unhealthy` thì `status = degraded` |
+| Hệ thống | Log JSON tổng hợp, lọc theo `RequestId` | `$env:LOG_FORMAT="json"; docker compose up -d` rồi `docker compose logs --no-log-prefix | Select-String <RequestId>` |
+
+Docker `HEALTHCHECK` chỉ gọi `/health` (nhẹ, không phụ thuộc dịch vụ khác) để một dịch vụ phụ thuộc bị hỏng không làm cả chuỗi container bị đánh dấu lỗi.
+
+### Chính sách giao tiếp theo ngữ nghĩa RPC
+| Thao tác | Ngữ nghĩa | Cơ chế |
+|---|---|---|
+| Đọc dữ liệu, `updateStudentStatus` | at-least-once | gRPC tự gửi lại khi `Unavailable`: tối đa 4 lần, backoff 200 ms nhân đôi đến 2 giây, có jitter; chung deadline 5 giây |
+| `enrollStudent` (đồng bộ) | at-most-once | Không gửi lại, lỗi trả thẳng cho người dùng |
+| `requestEnrollment` / worker | at-least-once + xử lý lũy đẳng | `RequestId`, `Idempotency-Key`, `AlreadyExists` được coi là hoàn tất, `EventId` xác định |
+
+`DeadlineExceeded` (dịch vụ chậm) cố ý không được gửi lại: thử lại một dịch vụ đang quá tải chỉ làm nó tệ hơn.
+
+### Cấu hình phân lớp
+`appsettings.json` (giá trị mặc định cho chạy cục bộ, ví dụ `Services:StudentGrpcUrl = http://localhost:6101`) bị ghi đè bởi biến môi trường trong Compose (`Services__StudentGrpcUrl = http://student-service:8081`); đối số dòng lệnh có ưu tiên cao nhất. Cùng một mã nguồn chạy được ở máy phát triển và trong container.
+
+### Dừng êm
+`enrollment-worker` nhận SIGTERM thì hủy consumer (không nhận việc mới), làm xong việc đang dở, phát sự kiện, ack rồi thoát. `stop_grace_period: 30s` trong Compose khớp với `ShutdownTimeout` 30 giây của host. `docker compose kill` (SIGKILL) thì việc dở được RabbitMQ giao lại.
+
+### Lỗi một phần: bảng thí nghiệm
+| Dạng lỗi (Tanenbaum) | Cách mô phỏng | Quan sát |
+|---|---|---|
+| Crash | `docker compose stop student-service` | `SERVICE_UNAVAILABLE` nhanh sau khi gRPC thử lại; `/health/ready` = 503 |
+| Timing | `docker compose pause course-service` | `SERVICE_TIMEOUT` sau đúng 5 giây, không gửi lại; container `unhealthy` |
+| Send-omission (xử lý rồi mất phản hồi) | Gửi lại cùng `Idempotency-Key` | Cùng `requestId`, không công việc thừa |
+| Hạ tầng trung gian | `docker compose stop rabbitmq` | `QUEUE_UNAVAILABLE`; truy vấn đọc vẫn chạy; tự phục hồi khi RabbitMQ lên lại |
+
+### Hạn chế đã biết
+- `Idempotency-Key` lưu trong bộ nhớ và dùng một khóa tuần tự hóa toàn cục: hệ thống thật dùng bảng cơ sở dữ liệu có ràng buộc UNIQUE.
+- Hai worker nền không có health check cấp container; có thể quan sát qua số `consumers` của hàng đợi trong RabbitMQ.
+- Chưa có circuit breaker, giới hạn tốc độ và distributed tracing (OpenTelemetry).
+- Docker Compose chạy trên một máy: chưa có tự phục hồi theo node, rolling update hay cân bằng tải đa máy (cần công cụ điều phối như Kubernetes).
