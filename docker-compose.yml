@@ -73,6 +73,7 @@ services:
     restart: unless-stopped
 
   # Khong dat container_name de co the chay nhieu ban: docker compose up -d --scale enrollment-worker=3
+  # Chay sau gateway de queue cua gateway da ton tai truoc khi su kien dau tien duoc phat.
   enrollment-worker:
     build:
       context: .
@@ -84,6 +85,20 @@ services:
     depends_on:
       course-service:
         condition: service_started
+      graphql-api:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  analytics-worker:
+    build:
+      context: .
+      dockerfile: src/Analytics.Worker/Dockerfile
+    environment:
+      - RabbitMq__HostName=rabbitmq
+      - Analytics__BindingPattern=${ANALYTICS_PATTERN:-enrollment.*}
+    depends_on:
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped

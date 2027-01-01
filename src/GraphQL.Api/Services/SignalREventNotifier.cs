@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.SignalR;
 
 namespace GraphQL.Api.Services;
 
-// Dung IHubContext de day thong bao tu ngoai lop hub (giong UpdateStatusAsync trong bai 3.3)
+// Dung IHubContext de day thong bao tu ngoai lop hub
 public sealed class SignalREventNotifier(IHubContext<LearningHub> hub, ILogger<SignalREventNotifier> logger)
     : IEventNotifier
 {
@@ -25,7 +25,10 @@ public sealed class SignalREventNotifier(IHubContext<LearningHub> hub, ILogger<S
         return SendAsync([LearningGroups.ForStudent(student.Id)], "StudentStatusChanged", message, ct);
     }
 
-    // Thong bao la phan phu: loi khi gui khong duoc lam hong yeu cau chinh (REST/GraphQL da thanh cong)
+    public Task EnrollmentRequestFinishedAsync(EnrollmentRequestFinishedMessage message, CancellationToken ct = default) =>
+        SendAsync([LearningGroups.ForRequest(message.RequestId)], "EnrollmentRequestFinished", message, ct);
+
+    // Thong bao la phan phu: loi khi gui khong duoc lam hong viec chinh
     private async Task SendAsync(IReadOnlyList<string> groups, string method, object message, CancellationToken ct)
     {
         try

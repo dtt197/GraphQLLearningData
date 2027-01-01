@@ -14,29 +14,14 @@ public sealed class RabbitMqPublisher(IConfiguration configuration, ILogger<Rabb
     private readonly SemaphoreSlim _lock = new(1, 1);
     private IConnection? _connection;
 
+    // Gui CONG VIEC vao hang doi (chuong 6): viec chinh, that bai thi bao loi cho nguoi dung
     public async Task PublishAsync(EnrollmentRequestMessage message, CancellationToken ct)
     {
         try
         {
-            var connection = await GetConnectionAsync(ct);
-            await using var channel = await connection.CreateChannelAsync(cancellationToken: ct);
-
-            var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
-            var properties = new BasicProperties
-            {
-                ContentType = "application/json",
-                MessageId = message.RequestId.ToString(),
-                Persistent = true
-            };
-
-            // Exchange rong = default exchange: dinh tuyen thang toi hang doi co ten trung routingKey
-            await channel.BasicPublishAsync(
-                exchange: string.Empty,
-                routingKey: MessagingNames.EnrollmentQueue,
-                mandatory: false,
-                basicProperties: properties,
-                body: body,
-                cancellationToken: ct);
+            await PublishCoreAsync(
+                string.Empty, MessagingNames.EnrollmentQueue,
+                message.RequestId.ToString(), nameof(EnrollmentRequestMessage), message, ct);
         }
         catch (OperationCanceledException)
         {
@@ -52,6 +37,51 @@ public sealed class RabbitMqPublisher(IConfiguration configuration, ILogger<Rabb
                 HttpStatusCode.ServiceUnavailable,
                 ex);
         }
+    }
+
+    // Phat SU KIEN len topic exchange (chuong 7): viec phu, loi chi ghi log de khong lam hong yeu cau da vao hang doi.
+    // (He thong that can transactional outbox de hai viec nay nhat quan.)
+    public async Task PublishRequestedEventAsync(EnrollmentRequestedEvent evt, CancellationToken ct)
+    {
+        try
+        {
+            await PublishCoreAsync(
+                MessagingNames.EventsExchange, EventRoutingKeys.EnrollmentRequested,
+                evt.EventId.ToString(), nameof(EnrollmentRequestedEvent), evt, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Khong phat duoc su kien enrollment.requested cho yeu cau {RequestId}", evt.RequestId);
+            await ResetConnectionAsync();
+        }
+    }
+
+    private async Task PublishCoreAsync<T>(
+        string exchange, string routingKey, string messageId, string typeName, T payload, CancellationToken ct)
+    {
+        var connection = await GetConnectionAsync(ct);
+        await using var channel = await connection.CreateChannelAsync(cancellationToken: ct);
+
+        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+        var properties = new BasicProperties
+        {
+            ContentType = "application/json",
+            MessageId = messageId,
+            Type = typeName,
+            Persistent = true
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: exchange,
+            routingKey: routingKey,
+            mandatory: false,
+            basicProperties: properties,
+            body: body,
+            cancellationToken: ct);
     }
 
     private async Task<IConnection> GetConnectionAsync(CancellationToken ct)
@@ -77,12 +107,19 @@ public sealed class RabbitMqPublisher(IConfiguration configuration, ILogger<Rabb
 
             _connection = await factory.CreateConnectionAsync(ct);
 
-            // Khai bao hang doi (idempotent): ben gui khong can cho worker khoi dong truoc
+            // Khai bao hang doi va exchange (idempotent): ben gui khong can cho ben nhan khoi dong truoc
             await using var channel = await _connection.CreateChannelAsync(cancellationToken: ct);
             await channel.QueueDeclareAsync(
                 queue: MessagingNames.EnrollmentQueue,
                 durable: true,
                 exclusive: false,
+                autoDelete: false,
+                arguments: null,
+                cancellationToken: ct);
+            await channel.ExchangeDeclareAsync(
+                exchange: MessagingNames.EventsExchange,
+                type: ExchangeType.Topic,
+                durable: true,
                 autoDelete: false,
                 arguments: null,
                 cancellationToken: ct);

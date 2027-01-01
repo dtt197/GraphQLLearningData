@@ -6,19 +6,26 @@ using LearningData.Messaging;
 
 namespace GraphQL.Api.Services;
 
-// Luu tam (trong bo nho) yeu cau nao ung voi sinh vien/hoc phan nao, de tra loi cau hoi "yeu cau xong chua".
-// He thong that se luu trong co so du lieu (giao trinh 6.3.1).
+public sealed record EnrollmentRequestState(
+    int StudentId, int CourseId, string Status, string? Message, int? EnrollmentId);
+
+// Kho trang thai yeu cau trong bo nho (he thong that dung co so du lieu).
+// Duoc cap nhat boi EnrollmentResultSubscriber khi nhan su kien ket qua.
 public sealed class EnrollmentRequestStore
 {
-    private readonly ConcurrentDictionary<Guid, (int StudentId, int CourseId)> _requests = new();
+    private readonly ConcurrentDictionary<Guid, EnrollmentRequestState> _requests = new();
 
-    public void Add(Guid requestId, int studentId, int courseId) =>
-        _requests[requestId] = (studentId, courseId);
+    public void AddProcessing(Guid requestId, int studentId, int courseId) =>
+        _requests[requestId] = new EnrollmentRequestState(studentId, courseId, "Processing", null, null);
+
+    // Upsert theo su kien: tao moi neu gateway da khoi dong lai va mat trang thai cu
+    public void SetResult(
+        Guid requestId, int studentId, int courseId, string status, string? message, int? enrollmentId) =>
+        _requests[requestId] = new EnrollmentRequestState(studentId, courseId, status, message, enrollmentId);
 
     public void Remove(Guid requestId) => _requests.TryRemove(requestId, out _);
 
-    public bool TryGet(Guid requestId, out (int StudentId, int CourseId) request) =>
-        _requests.TryGetValue(requestId, out request);
+    public EnrollmentRequestState? Get(Guid requestId) => _requests.GetValueOrDefault(requestId);
 }
 
 public sealed class EnrollmentRequestService(
@@ -59,7 +66,7 @@ public sealed class EnrollmentRequestService(
         }
 
         var message = new EnrollmentRequestMessage(Guid.NewGuid(), studentId, courseId, DateTimeOffset.UtcNow);
-        store.Add(message.RequestId, studentId, courseId);
+        store.AddProcessing(message.RequestId, studentId, courseId);
 
         try
         {
@@ -71,26 +78,45 @@ public sealed class EnrollmentRequestService(
             throw;
         }
 
+        // Su kien "da tiep nhan yeu cau": ai quan tam (vd Analytics) tu dang ky nhan, gateway khong can biet
+        await publisher.PublishRequestedEventAsync(
+            new EnrollmentRequestedEvent(
+                EventIds.For(message.RequestId, EventRoutingKeys.EnrollmentRequested),
+                EventVersions.Current,
+                message.RequestId,
+                studentId,
+                courseId,
+                message.RequestedAt),
+            ct);
+
         return new EnrollmentRequestStatus(
             message.RequestId, studentId, courseId, "Processing", StatusUrl(message.RequestId));
     }
 
-    // Processing cho den khi dang ky that su xuat hien o Course.Service, sau do la Completed.
-    // (Bai 7 se thay cach suy ra nay bang su kien hoan tat do worker phat.)
+    // Trang thai chinh thuc den tu su kien ket qua. Neu van Processing, doi chieu voi Course.Service
+    // (nguon su that cua dang ky hoc) de bu truong hop su kien den cham hoac that lac:
+    // kenh su kien/thoi gian thuc khong phai nguon su that duy nhat (giao trinh 3.1.1).
     public async Task<EnrollmentRequestStatus?> GetStatusAsync(Guid requestId, CancellationToken ct)
     {
-        if (!store.TryGet(requestId, out var request))
+        var state = store.Get(requestId);
+        if (state is null)
         {
             return null;
         }
 
-        var enrollments = await courses.GetEnrollmentsAsync(request.StudentId, request.CourseId, null, null, ct);
-        var completed = enrollments.Any(e => e.Status != "dropped");
+        if (state.Status != "Processing")
+        {
+            return ToStatus(requestId, state);
+        }
 
-        return new EnrollmentRequestStatus(
-            requestId, request.StudentId, request.CourseId,
-            completed ? "Completed" : "Processing", StatusUrl(requestId));
+        var enrollments = await courses.GetEnrollmentsAsync(state.StudentId, state.CourseId, null, null, ct);
+        return enrollments.Any(e => e.Status != "dropped")
+            ? ToStatus(requestId, state with { Status = "Completed" })
+            : ToStatus(requestId, state);
     }
+
+    private static EnrollmentRequestStatus ToStatus(Guid requestId, EnrollmentRequestState state) =>
+        new(requestId, state.StudentId, state.CourseId, state.Status, StatusUrl(requestId), state.Message);
 
     private static string StatusUrl(Guid requestId) => $"/api/enrollment-requests/{requestId}";
 }

@@ -280,3 +280,27 @@ query Status($id: UUID!) {
 {
   "id": "{{gqlSubmit.response.body.$.data.requestEnrollment.requestId}}"
 }
+
+
+################ Su kien va pub/sub (chuong 7) ################
+
+### Event 1: trang thai yeu cau sau khi worker phat su kien (Completed/Failed co kem message)
+GET {{gateway}}/api/enrollment-requests/{{submit.response.body.requestId}}
+
+### Event 2: GraphQL doc trang thai yeu cau gom ca thong diep ket qua
+POST {{gateway}}/graphql
+Content-Type: application/json
+X-REQUEST-TYPE: GraphQL
+
+query Status($id: UUID!) {
+  enrollmentRequest(requestId: $id) {
+    status
+    message
+    studentId
+    courseId
+  }
+}
+
+{
+  "id": "{{gqlSubmit.response.body.$.data.requestEnrollment.requestId}}"
+}

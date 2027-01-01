@@ -30,6 +30,11 @@ connection.On<StudentStatusChangedMessage>("StudentStatusChanged", message =>
         $"\n[Thong bao] Sinh vien {message.StudentId} doi trang thai -> {message.Status} " +
         $"luc {message.OccurredAt.ToLocalTime():HH:mm:ss}"));
 
+connection.On<EnrollmentRequestFinishedMessage>("EnrollmentRequestFinished", message =>
+    Console.WriteLine(
+        $"\n[Ket qua] Yeu cau {message.RequestId}: {message.Status}" +
+        (string.IsNullOrEmpty(message.Message) ? "" : $" - {message.Message}") +
+        $" luc {message.OccurredAt.ToLocalTime():HH:mm:ss}"));
 connection.Reconnecting += _ =>
 {
     Console.WriteLine("\n[Ket noi] Mat ket noi, dang thu ket noi lai...");
@@ -94,6 +99,7 @@ while (true)
             case "enroll": await CmdEnrollAsync(parts, http); break;
             case "status": await CmdStatusAsync(parts, http); break;
             case "connect": await CmdConnectAsync(connection, http, watchedStudents, watchedCourses); break;
+            case "arequest": await CmdRequestAsync(parts, http, connection); break;
             case "gstudent": await GraphqlCommands.StudentAsync(parts, http); break;
             case "gcourses": await GraphqlCommands.CoursesAsync(parts, http); break;
             case "gcourse": await GraphqlCommands.CourseAsync(parts, http); break;
@@ -116,6 +122,47 @@ while (true)
     }
 }
 
+static async Task CmdRequestAsync(string[] parts, HttpClient http, HubConnection connection)
+{
+    if (parts.Length < 3 || !int.TryParse(parts[1], out var studentId) || !int.TryParse(parts[2], out var courseId))
+    {
+        Console.WriteLine("Cu phap: arequest <maSV> <maHP>");
+        return;
+    }
+
+    using var response = await http.PostAsJsonAsync("/api/enrollment-requests", new { studentId, courseId });
+    if (await PrintIfErrorAsync(response))
+    {
+        return;
+    }
+
+    var accepted = await response.Content.ReadFromJsonAsync<EnrollmentRequestStatusDto>();
+    if (accepted is null)
+    {
+        return;
+    }
+
+    Console.WriteLine($"[{(int)response.StatusCode}] Yeu cau {accepted.RequestId}: {accepted.Status}");
+
+    if (connection.State == HubConnectionState.Connected)
+    {
+        await connection.InvokeAsync("WatchEnrollmentRequest", accepted.RequestId.ToString());
+        Console.WriteLine("Dang cho ket qua qua SignalR (khong can hoi lai)...");
+    }
+    else
+    {
+        Console.WriteLine("Chua ket noi SignalR: dung lenh 'connect', hoac hoi lai bang REST.");
+    }
+
+    // Dong bo ngay bang REST: ket qua co the da den truoc khi client kip vao nhom
+    // (kenh thoi gian thuc khong phai nguon su that duy nhat)
+    var current = await http.GetFromJsonAsync<EnrollmentRequestStatusDto>(accepted.StatusUrl);
+    if (current is not null && current.Status != "Processing")
+    {
+        Console.WriteLine($"[Doc bang REST] Yeu cau {current.RequestId}: {current.Status} {current.Message}");
+    }
+}
+
 static void PrintHelp()
 {
     Console.WriteLine("""
@@ -133,6 +180,7 @@ static void PrintHelp()
       gcourse <id>                [GraphQL] Hoc phan + sinh vien da dang ky
       genroll <maSV> <maHP>       [GraphQL] Mutation dang ky hoc phan
       gstatus <maSV> <trangThai>  [GraphQL] Mutation doi trang thai sinh vien
+      arequest <maSV> <maHP>      Dang ky bat dong bo (202), ket qua den qua su kien + SignalR
       connect                     Ket noi lai SignalR
       help | quit
     """);
@@ -380,3 +428,9 @@ record EnrollmentCreatedMessage(
 record StudentStatusChangedMessage(int StudentId, string Status, DateTimeOffset OccurredAt);
 
 record ApiError(string Code, string Message);
+record EnrollmentRequestStatusDto(
+    Guid RequestId, int StudentId, int CourseId, string Status, string StatusUrl, string? Message);
+
+record EnrollmentRequestFinishedMessage(
+    Guid RequestId, int StudentId, int CourseId, string Status, string? Message, int? EnrollmentId,
+    DateTimeOffset OccurredAt);
