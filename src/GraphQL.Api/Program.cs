@@ -4,12 +4,16 @@ using GraphQL.Api.Hubs;
 using GraphQL.Api.Models;
 using GraphQL.Api.Schema;
 using GraphQL.Api.Services;
+using Grpc.Net.Client.Configuration;
 using LearningData.Contracts;
 
 var builder = WebApplication.CreateBuilder(args);
 
 string GetServiceUrl(string key) =>
     builder.Configuration[key] ?? throw new InvalidOperationException($"Thieu cau hinh {key}");
+
+static MethodName CourseMethod(string method) =>
+    new() { Service = "learning.course.CourseService", Method = method };
 
 // Cach gateway goi cac service noi bo: grpc (mac dinh) hoac http. Dia chi doc tu cau hinh;
 // trong Docker ghi de bang bien moi truong Services__...
@@ -18,11 +22,25 @@ var useGrpc = !string.Equals(
 
 if (useGrpc)
 {
-    // Client stub sinh tu student.proto va course.proto (giao trinh 5.2.4)
+    // So lan thu toi da (ke ca lan dau). 1 = khong gui lai.
+    var retryAttempts = builder.Configuration.GetValue("Services:GrpcRetryAttempts", 4);
+
+    // Student.Service: moi thu tuc deu doc hoac luy dang (SetStudentStatus dat cung gia tri) => gui lai duoc
     builder.Services.AddGrpcClient<StudentService.StudentServiceClient>(options =>
-        options.Address = new Uri(GetServiceUrl("Services:StudentGrpcUrl")));
+            options.Address = new Uri(GetServiceUrl("Services:StudentGrpcUrl")))
+        .ConfigureChannel(GrpcRetry.Configure(
+            retryAttempts,
+            new MethodName { Service = "learning.student.StudentService" }));
+
+    // Course.Service: chi cac thu tuc DOC. Enroll khong luy dang nen KHONG gui lai (at-most-once)
     builder.Services.AddGrpcClient<CourseService.CourseServiceClient>(options =>
-        options.Address = new Uri(GetServiceUrl("Services:CourseGrpcUrl")));
+            options.Address = new Uri(GetServiceUrl("Services:CourseGrpcUrl")))
+        .ConfigureChannel(GrpcRetry.Configure(
+            retryAttempts,
+            CourseMethod("ListCourses"),
+            CourseMethod("GetCourse"),
+            CourseMethod("GetCoursesByIds"),
+            CourseMethod("ListEnrollments")));
 
     builder.Services.AddScoped<IStudentClient, GrpcStudentClient>();
     builder.Services.AddScoped<ICourseClient, GrpcCourseClient>();
@@ -46,11 +64,12 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<IEventNotifier, SignalREventNotifier>();
 builder.Services.AddScoped<LearningDataService>();
 
-// Hang doi RabbitMQ (giao trinh chuong 6): gateway la producer
+// Hang doi va event bus RabbitMQ (giao trinh chuong 6, 7)
 builder.Services.AddSingleton<RabbitMqPublisher>();
 builder.Services.AddSingleton<EnrollmentRequestStore>();
 builder.Services.AddScoped<EnrollmentRequestService>();
 builder.Services.AddHostedService<EnrollmentResultSubscriber>();
+
 // GraphQL: schema sinh tu cac lop trong thu muc Schema (implementation-first)
 builder.Services
     .AddGraphQLServer()
@@ -116,7 +135,45 @@ app.MapGet("/", () => Results.Ok(new
     transport = useGrpc ? "grpc" : "http"
 }));
 
+// Liveness: tien trinh con song. Docker HEALTHCHECK dung endpoint nay (re, khong phu thuoc dich vu khac)
 app.MapGet("/health", () => Results.Ok(new { service = "GraphQL.Api", status = "healthy" }));
+
+// Readiness (application health check, giao trinh 8.2.6): kiem tra sau cac phu thuoc
+app.MapGet("/health/ready", async (
+    IStudentClient students, ICourseClient courses, RabbitMqPublisher publisher, CancellationToken ct) =>
+{
+    static async Task<string> ProbeAsync(Func<Task> probe)
+    {
+        try
+        {
+            await probe();
+            return "healthy";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return "unhealthy";
+        }
+    }
+
+    var studentTask = ProbeAsync(() => students.GetStudentsAsync("graduated", ct));
+    var courseTask = ProbeAsync(() => courses.GetCoursesAsync("none", ct));
+    var queueTask = ProbeAsync(() => publisher.CheckAsync(ct));
+    await Task.WhenAll(studentTask, courseTask, queueTask);
+
+    var studentService = await studentTask;
+    var courseService = await courseTask;
+    var rabbitmq = await queueTask;
+    var ready = studentService == "healthy" && courseService == "healthy" && rabbitmq == "healthy";
+
+    return Results.Json(
+        new
+        {
+            service = "GraphQL.Api",
+            status = ready ? "ready" : "degraded",
+            dependencies = new { studentService, courseService, rabbitmq }
+        },
+        statusCode: ready ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+});
 
 // Kenh thoi gian thuc
 app.MapHub<LearningHub>("/hubs/learning");
@@ -161,12 +218,20 @@ app.MapPost("/api/enrollments", async (
     return Results.Json(enrollment, statusCode: StatusCodes.Status201Created);
 });
 
-// 202 Accepted: he thong da tiep nhan, ket qua cuoi cung chua san sang (giao trinh 6.3.1)
+// 202 Accepted + Idempotency-Key (giao trinh 8.1.5): POST khong luy dang, nen may khach dinh kem mot ma duy nhat;
+// gui lai cung ma (vi du sau khi het thoi gian cho) se nhan lai yeu cau cu, khong tao cong viec moi.
 app.MapPost("/api/enrollment-requests", async (
-    EnrollStudentRequest request, EnrollmentRequestService service, CancellationToken ct) =>
+    EnrollStudentRequest request, HttpContext httpContext, EnrollmentRequestService service, CancellationToken ct) =>
 {
-    var accepted = await service.SubmitAsync(request.StudentId, request.CourseId, ct);
-    return Results.Accepted(accepted.StatusUrl, accepted);
+    var idempotencyKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+    var result = await service.SubmitAsync(request.StudentId, request.CourseId, idempotencyKey, ct);
+
+    if (result.Replayed)
+    {
+        httpContext.Response.Headers["Idempotency-Replayed"] = "true";
+    }
+
+    return Results.Accepted(result.Status.StatusUrl, result.Status);
 });
 
 app.MapGet("/api/enrollment-requests/{requestId:guid}", async (

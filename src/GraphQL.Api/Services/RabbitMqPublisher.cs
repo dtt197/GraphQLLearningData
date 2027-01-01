@@ -59,7 +59,11 @@ public sealed class RabbitMqPublisher(IConfiguration configuration, ILogger<Rabb
             await ResetConnectionAsync();
         }
     }
-
+    // Kiem tra ket noi toi RabbitMQ (dung cho /health/ready)
+    public async Task CheckAsync(CancellationToken ct)
+    {
+        await GetConnectionAsync(ct);
+    }
     private async Task PublishCoreAsync<T>(
         string exchange, string routingKey, string messageId, string typeName, T payload, CancellationToken ct)
     {
